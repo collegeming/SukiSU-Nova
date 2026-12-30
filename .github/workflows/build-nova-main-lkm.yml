@@ -1,0 +1,48 @@
+name: Build Nova main LKM for legacy android17-6.18
+
+# Builds the kernel module from the same upstream commit as the official
+# 35201 manager, using the pre-split android17-6.18 DDK image that supports
+# the 6.18.21 device kernel. This is a compatibility build; it is not an
+# upstream released binary.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-lkm:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ylarod/ddk-min:android17-6.18-20260828
+      options: --privileged
+    steps:
+      - name: Checkout upstream manager 35201 kernel source
+        uses: actions/checkout@v6
+        with:
+          repository: SukiSU-Nova/SukiSU-Nova
+          ref: b0aa60607bef18b7a355fb1ab43bcbd1687bad18
+          fetch-depth: 0
+
+      - name: Build kernelsu.ko
+        run: |
+          set -eux
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cd kernel
+          echo "=== Building legacy android17-6.18 LKM from b0aa6060 ==="
+          CONFIG_KSU=m CONFIG_KPM=y CC=clang make \
+            KSU_PACKAGE_NAME=com.sukisu.nova \
+            KSU_EXPECTED_SIZE=0x35c \
+            KSU_EXPECTED_HASH=947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef \
+            KSU_BUILD_REF=main
+          ls -la kernelsu.ko
+          llvm-strip -d kernelsu.ko
+          ls -la kernelsu.ko
+
+      - name: Upload kernelsu.ko
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernelsu-legacy-android17-6.18-b0aa6060
+          path: kernel/kernelsu.ko
+          if-no-files-found: error
