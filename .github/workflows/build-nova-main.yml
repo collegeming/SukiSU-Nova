@@ -1,0 +1,86 @@
+name: Build Nova main ksud
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ksud:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          set -eux
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Fetch NyaZygisk payload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          mkdir -p nyazygisk
+          gh release download v2.7.2 -R HSSkyBoy/NyaZygisk \
+            -p "NyaZygisk-v2.7.2-508-release.zip" -D nyazygisk --clobber
+          python3 -m zipfile -e \
+            "nyazygisk/NyaZygisk-v2.7.2-508-release.zip" nyazygisk/extracted
+          mkdir -p userspace/ksud/bin/aarch64
+          cp nyazygisk/extracted/bin/arm64-v8a/zygiskd \
+            userspace/ksud/bin/aarch64/zygiskd
+          cp nyazygisk/extracted/lib/arm64-v8a/libzygisk_ptrace.so \
+            userspace/ksud/bin/aarch64/zygisk-ptrace
+          cp nyazygisk/extracted/lib/arm64-v8a/libzygisk.so \
+            userspace/ksud/bin/aarch64/libzygisk.so
+          cp nyazygisk/extracted/lib/armeabi-v7a/libzygisk.so \
+            userspace/ksud/bin/aarch64/libzygisk32.so
+          cp nyazygisk/extracted/sepolicy.rule \
+            userspace/ksud/bin/aarch64/zygisk-sepolicy.rule
+          cp nyazygisk/extracted/module.prop \
+            userspace/ksud/bin/aarch64/zygisk-module.prop
+          ls -lh userspace/ksud/bin/aarch64
+
+      - name: Build ksuinit
+        run: |
+          set -eux
+          source .github/scripts/setup-rust-build.sh aarch64-linux-android 26
+          builtins="$($CLANG_PATH --print-resource-dir)/lib/linux/libclang_rt.builtins-aarch64-android.a"
+          test -f "$builtins"
+          export RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wno-unused-command-line-argument -C link-arg=$builtins"
+          cargo build --package ksuinit --target=aarch64-linux-android --release
+          cp target/aarch64-linux-android/release/ksuinit \
+            userspace/ksud/bin/aarch64/ksuinit
+
+      - name: Build ksud
+        run: |
+          set -eux
+          source .github/scripts/setup-rust-build.sh aarch64-linux-android 26
+          cargo build --target aarch64-linux-android --release \
+            --manifest-path ./userspace/ksud/Cargo.toml
+
+      - name: Upload ksud
+        uses: actions/upload-artifact@v4
+        with:
+          name: ksud-aarch64-linux-android
+          path: target/aarch64-linux-android/release/ksud
+          if-no-files-found: error
